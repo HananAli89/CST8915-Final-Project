@@ -1,0 +1,6 @@
+# Never commit real secrets
+secrets.yaml
+**/secrets.yaml
+.env
+*.env
+kubeconfig*
