@@ -1,7 +1,18 @@
+# Non-secret settings for the Best Buy services.
+# Connection strings, keys and passwords are in the bestbuy-secrets Secret (see secrets.example.yaml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: rabbitmq-enabled-plugins
+  name: bestbuy-config
 data:
-  rabbitmq_enabled_plugins: |
-    [rabbitmq_management,rabbitmq_prometheus,rabbitmq_amqp1_0].
+  # Azure Service Bus namespace and queue
+  ORDER_QUEUE_HOSTNAME: "bestbuy-sb-hanan89.servicebus.windows.net"   # used by order-service
+  ORDER_QUEUE_URI: "amqps://bestbuy-sb-hanan89.servicebus.windows.net" # used by makeline-service
+  ORDER_QUEUE_PORT: "5671"
+  ORDER_QUEUE_TRANSPORT: "tls"
+  ORDER_QUEUE_NAME: "orders"
+  # Azure Cosmos DB for MongoDB
+  ORDER_DB_NAME: "orderdb"
+  ORDER_DB_COLLECTION_NAME: "orders"
+  # Azure Event Hubs
+  EVENTHUB_NAME: "orders-analytics"
