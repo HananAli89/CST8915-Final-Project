@@ -89,6 +89,18 @@ flowchart LR
 
 ## Azure Services and Design Rationale
 
+| Service | Why I chose it | Trade-off I considered |
+| --- | --- | --- |
+| **Azure Kubernetes Service** (Free tier, 2 × Standard_B2as_v2) | Required by the brief; runs all 8 containers with self-healing and rolling updates. Burstable B-series nodes suit a workload that is mostly idle between orders. | The Standard tier adds a financially backed uptime SLA for about CAD $104/month. For a prototype, the Free tier is enough; production would move to Standard. |
+| **Azure Service Bus** (Basic, one queue) | Replaces the self-hosted RabbitMQ from Lab 8, which lost every queued order when its pod restarted because it had no persistent storage. Service Bus stores messages durably and is fully managed. The services already support it over AMQP, so the switch needed configuration only. | Standard tier adds topics/subscriptions but has a base charge (~CAD $14/month). One queue with one consumer does not need topics, so Basic is the cheaper fit. |
+| **Azure Cosmos DB for MongoDB** (serverless) | Replaces the self-hosted MongoDB StatefulSet. makeline-service already uses the MongoDB driver, so only the connection string changes. Serverless bills per request, which costs about a dollar a month at 10,000 orders. | My Lab 8 research proposed Azure DocumentDB (vCore). Its smallest burstable 2-vCore compute is billed every hour (~CAD $104/month) even when idle. Serverless is far cheaper at this volume; DocumentDB becomes better value at sustained high traffic. |
+| **Azure Event Hubs** (Basic, 1 TU) | Gives Stream Analytics a streaming input. Stream Analytics cannot read from Service Bus or Cosmos DB directly, so order-service publishes each order to Event Hubs as well. | An extra service and an extra code path in order-service. The alternative—querying Cosmos DB on a schedule—would add load to the operational database. |
+| **Azure Stream Analytics** (1/3 SU V2) | Answers the manager's question with a SQL-like query over live orders, writing results to Blob Storage. | It is the largest variable cost (~CAD $136/month if it runs 24/7). Because it bills only while running, a store could run it during business hours only and roughly halve the cost. |
+| **Azure Blob Storage** (Hot LRS) | Cheap, durable output for the Stream Analytics results. | Negligible cost; Power BI could replace it later for live dashboards. |
+
+**Region.** All resources are in **Sweden Central** because my Azure for Students subscription restricts the allowed regions and Sweden Central reliably offers the AKS node size I need. For a Canadian retailer, **Canada Central** would be the production choice for lower latency to Canadian customers and to keep customer data in Canada.
+
+**Configuration.** Non-secret settings (queue name, database name, Event Hub name, Service Bus namespace) are in the `bestbuy-config` ConfigMap. Connection strings and keys are in the `bestbuy-secrets` Secret, created from a `secrets.yaml` that is git-ignored; `Deployment Files/secrets.example.yaml` shows the required keys with placeholder values.
 
 
 ## Cost Estimate (10,000 orders/month, CAD)
