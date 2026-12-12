@@ -4,7 +4,6 @@ kind: Deployment
 metadata:
   name: order-service
 spec:
-  replicas: 1 # Single replica
   selector:
     matchLabels:
       app: order-service
@@ -68,7 +67,7 @@ spec:
               value: "0.0.0.0"
           resources: # Resource allocation
             requests:
-              cpu: 1m
+              cpu: 50m
               memory: 50Mi
             limits:
               cpu: 100m
