@@ -16,3 +16,4 @@ data:
   ORDER_DB_COLLECTION_NAME: "orders"
   # Azure Event Hubs
   EVENTHUB_NAME: "orders-analytics"
+  ANALYTICS_RESULTS_CONTAINER: "analytics-results"
