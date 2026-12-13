@@ -1,12 +1,15 @@
 # CST8915 Final Project – Cloud-Native Best Buy Store on AKS
 
 **Student:** Hanan Ali
+
 **Student ID:** 041153451
+
 **Course:** CST8915 Full-stack Cloud-native Development
+
 **Semester:** Fall 2026
 
 ## Manager Pitch Video
-
+[Watch the manager pitch on YouTube](https://youtu.be/B1xNOpHvS28)
 
 
 ## Architecture
@@ -92,6 +95,15 @@ flowchart LR
 
 | Component | Source Code | Docker Hub Image | Successful CI/CD Run |
 | --- | --- | --- | --- |
+| store-front | [store-front-L8](https://github.com/HananAli89/store-front-L8) | [hananali89/store-front:lab8](https://hub.docker.com/r/hananali89/store-front) | [Run](https://github.com/HananAli89/store-front-L8/actions/runs/49045670868) |
+| store-admin | [store-admin-L8](https://github.com/HananAli89/store-admin-L8) | [hananali89/store-admin:lab8](https://hub.docker.com/r/hananali89/store-admin) | [Run](https://github.com/HananAli89/store-admin-L8/actions/runs/48917988439) |
+| order-service | [order-service-L8](https://github.com/HananAli89/order-service-L8) | [hananali89/order-service:lab8](https://hub.docker.com/r/hananali89/order-service) | [Run](https://github.com/HananAli89/order-service-L8/actions/runs/48917970779) |
+| product-service | [product-service-L8](https://github.com/HananAli89/product-service-L8) | [hananali89/product-service:lab8](https://hub.docker.com/r/hananali89/product-service) | [Run](https://github.com/HananAli89/product-service-L8/actions/runs/48917979567) |
+| makeline-service | [makeline-service-L8](https://github.com/HananAli89/makeline-service-L8) | [hananali89/makeline-service:lab8](https://hub.docker.com/r/hananali89/makeline-service) | [Run](https://github.com/HananAli89/makeline-service-L8/actions/runs/48917962507) |
+| ai-service | [ai-service-L8](https://github.com/HananAli89/ai-service-L8) | [hananali89/ai-service:lab8](https://hub.docker.com/r/hananali89/ai-service) | [Run](https://github.com/HananAli89/ai-service-L8/actions/runs/48917955845) |
+| virtual-customer | [virtual-customer-L8](https://github.com/HananAli89/virtual-customer-L8) | [hananali89/virtual-customer:lab8](https://hub.docker.com/r/hananali89/virtual-customer) | [Run](https://github.com/HananAli89/virtual-customer-L8/actions/runs/48918021078) |
+| virtual-worker | [virtual-worker-L8](https://github.com/HananAli89/virtual-worker-L8) | [hananali89/virtual-worker:lab8](https://hub.docker.com/r/hananali89/virtual-worker) | [Run](https://github.com/HananAli89/virtual-worker-L8/actions/runs/48918032451) |
+| analytics-dashboard | [analytics-dashboard](https://github.com/HananAli89/analytics-dashboard) | [hananali89/analytics-dashboard:latest](https://hub.docker.com/r/hananali89/analytics-dashboard) | [Run](https://github.com/HananAli89/analytics-dashboard/actions/runs/49034159512) |
 
 ## Azure Services and Design Rationale
 
@@ -241,15 +253,148 @@ I added an `analytics-dashboard` service (Node.js/Express + Chart.js) that reads
 
 ## Deployment Instructions
 
+All commands are run from PowerShell with the Azure CLI, `kubectl` and the GitHub CLI installed. Replace the `<...>` values with your own names.
 
+### 1. Create the Azure resources (Sweden Central)
+
+```powershell
+az group create --name bestbuy-rg --location swedencentral
+```
+```powershell
+az aks create --resource-group bestbuy-rg --name bestbuy-aks --tier free --node-count 2 --node-vm-size Standard_B2as_v2 --generate-ssh-keys
+```
+```powershell
+az aks get-credentials --resource-group bestbuy-rg --name bestbuy-aks
+```
+
+**Service Bus** (Basic) with an `orders` queue and a Send/Listen policy:
+```powershell
+az servicebus namespace create --resource-group bestbuy-rg --name <servicebus-namespace> --sku Basic
+az servicebus queue create --resource-group bestbuy-rg --namespace-name <servicebus-namespace> --name orders
+az servicebus namespace authorization-rule create --resource-group bestbuy-rg --namespace-name <servicebus-namespace> --name bestbuy-app --rights Send Listen
+```
+
+**Cosmos DB for MongoDB** (serverless), then database `orderdb` and collection `orders`:
+```powershell
+az cosmosdb create --resource-group bestbuy-rg --name <cosmos-account> --kind MongoDB --capabilities EnableServerless EnableMongo
+az cosmosdb mongodb database create --resource-group bestbuy-rg --account-name <cosmos-account> --name orderdb
+az cosmosdb mongodb collection create --resource-group bestbuy-rg --account-name <cosmos-account> --database-name orderdb --name orders
+```
+In the portal, open the Cosmos DB account → **Features** → **Upgrade MongoDB server version** → **6.0** (makeline-service's Go driver needs wire version 9 or later; see Troubleshooting).
+
+**Event Hubs** (Basic) with hub `orders-analytics` and two policies:
+```powershell
+az eventhubs namespace create --resource-group bestbuy-rg --name <eventhubs-namespace> --sku Basic
+az eventhubs eventhub create --resource-group bestbuy-rg --namespace-name <eventhubs-namespace> --name orders-analytics --partition-count 1
+az eventhubs eventhub authorization-rule create --resource-group bestbuy-rg --namespace-name <eventhubs-namespace> --eventhub-name orders-analytics --name order-service-send --rights Send
+az eventhubs eventhub authorization-rule create --resource-group bestbuy-rg --namespace-name <eventhubs-namespace> --eventhub-name orders-analytics --name asa-listen --rights Listen
+```
+
+**Storage account** with container `analytics-results`:
+```powershell
+az storage account create --resource-group bestbuy-rg --name <storage-account> --sku Standard_LRS
+az storage container create --account-name <storage-account> --name analytics-results --auth-mode login
+```
+
+**Stream Analytics** (portal): create a job with **Standard V2, 1/3 streaming unit**. Add input `orders-input` (Event Hub `orders-analytics`, consumer group `$Default`, policy `asa-listen`, JSON). Add output `results-output` (Blob container `analytics-results`, path pattern `{date}/{time}`, JSON, line separated). Paste the query from [Business Analytics](#business-analytics), save it and start the job.
+
+### 2. Create the Kubernetes Secrets
+
+Values come from the Azure resources above (Service Bus policy key, Cosmos DB connection string, Event Hubs `order-service-send` connection string, storage connection string). They are created directly with `kubectl` and never committed.
+
+```powershell
+kubectl create secret generic bestbuy-secrets --from-literal=ORDER_QUEUE_USERNAME=bestbuy-app --from-literal=ORDER_QUEUE_PASSWORD="<servicebus-policy-key>" --from-literal=ORDER_DB_URI="<cosmos-connection-string>" --from-literal=EVENTHUB_CONNECTION_STRING="<eventhub-send-connection-string>"
+```
+```powershell
+kubectl create secret generic analytics-secrets --from-literal=STORAGE_CONNECTION_STRING="<storage-connection-string>"
+```
+ai-service also needs the OpenAI secret: copy `Deployment Files/secrets.example.yaml` to a git-ignored `secrets.yaml`, fill in the OpenAI values and apply it.
+
+### 3. Deploy the application
+
+Update `Deployment Files/config-maps.yaml` with your Service Bus host name, then:
+```powershell
+kubectl apply -f "Deployment Files\config-maps.yaml"
+kubectl apply -f "Deployment Files\bestbuy-all-in-one.yaml"
+kubectl apply -f "Deployment Files\admin-tasks.yaml"
+kubectl apply -f "Deployment Files\hpa-order-service.yaml"
+kubectl apply -f "Deployment Files\analytics-dashboard.yaml"
+```
+```powershell
+kubectl get pods
+kubectl get svc
+```
+- **Store:** `http://<store-front EXTERNAL-IP>`
+- **Employee portal:** `http://<store-admin EXTERNAL-IP>`
+- **Analytics dashboard** (internal): `kubectl port-forward svc/analytics-dashboard 8080:80`, then http://localhost:8080
+- **Simulated traffic:** `kubectl scale deployment virtual-customer --replicas=1` (and `virtual-worker` to fulfil orders automatically)
+
+### 4. Set up CI/CD
+
+Each service repository has `.github/workflows/ci_cd.yaml`, which runs on every push to `main`: **Build** (build and push a test image) → **Test** → **Release** (tag and push the image to Docker Hub) → **Deploy** (`kubectl set image` and `rollout restart` on AKS). In each repository, set:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| Secret | `DOCKER_USERNAME` | Docker Hub username |
+| Secret | `DOCKER_PASSWORD` | Docker Hub access token |
+| Secret | `KUBE_CONFIG_DATA` | Base64-encoded kubeconfig |
+| Variable | `DOCKER_IMAGE_NAME` | e.g. `store-front:lab8` |
+| Variable | `DEPLOYMENT_NAME` | e.g. `store-front` |
+| Variable | `CONTAINER_NAME` | e.g. `store-front` |
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\.kube\config")) | gh secret set KUBE_CONFIG_DATA -R <owner>/<repo>
+```
+
+### 5. Autoscaling test (optional)
+
+```powershell
+kubectl apply -f "Deployment Files\load-generator.yaml"
+kubectl get hpa -w
+kubectl delete -f "Deployment Files\load-generator.yaml"
+```
+
+### 6. Clean up
+
+```powershell
+az group delete --name bestbuy-rg --yes --no-wait
+```
 
 ## Troubleshooting
 
+**1. makeline-service crashed after moving to Cosmos DB.**
+The pod restarted in a loop. Its log said the server spoke MongoDB **wire version 8**, but the Go driver requires **at least 9** (MongoDB 4.4). That told me the problem was the database version, not my code or connection string. From the CLI I could only raise the account to 4.2 (with `az resource update`); it rejected 5.0 and 6.0. So I used the portal (**Features → Upgrade MongoDB server version**) to upgrade to **6.0**. After the upgrade finished and I restarted makeline-service, it connected and orders flowed into Cosmos DB.
 
+**2. The analytics dashboard's first pipeline run failed in 11 seconds.**
+I reused the workflow from product-service. Its Build step runs `docker pull` on the existing image to use as a build cache. That works for the Lab 8 services because their images already exist on Docker Hub, but `analytics-dashboard:latest` did not exist yet, so the pull failed and stopped the job. I changed the line to `docker pull "$LAB8_IMAGE" || true` so a missing image is skipped. The next run passed all four stages.
+
+**3. The dashboard's public IP stayed `<pending>`.**
+`kubectl describe svc analytics-dashboard` showed `PublicIPCountLimitReached: Cannot create more than 3 public IP addresses for this subscription in this region`. Azure for Students allows three, and the cluster already used them (outbound, store-front and store-admin). I changed the Service to **ClusterIP** and open the dashboard with `kubectl port-forward`. This is also the better design: a sales dashboard is an internal tool and should not be on the public internet.
+
+**4. A second Stream Analytics query for high-value order alerts would not compile.**
+I tried adding a query that flagged orders of $1,500 or more. The Input preview showed that order events contain only `customerId` and `items`; the order ID is assigned later by makeline-service. I rewrote the query to group by customer ID instead, but the portal still reported "Query not compiling" without a specific error, and the job refused to start. Rather than risk the verified analytics, I restored the original query and moved high-value order detection to the dashboard, which reads Cosmos DB. That source has the real order IDs and fulfilment status, so the result is more useful to a manager. The exact compile error remains unresolved.
 
 ## Starter Code and What I Changed
 
+**Starter code reused**
+- The **Algonquin Pet Store (On Steroids)** services from Lab 8 (forks of store-front, store-admin, order-service, product-service, makeline-service, ai-service, virtual-customer and virtual-worker).
+- The Lab 8 Kubernetes manifests (`bestbuy-all-in-one.yaml`, `admin-tasks.yaml`, `config-maps.yaml`) and the Lab 9 GitHub Actions workflow (`ci_cd.yaml`).
 
+**What I built or changed**
+- **Managed services:** replaced the self-hosted RabbitMQ and MongoDB StatefulSets with Azure Service Bus and Cosmos DB for MongoDB. Settings moved into the `bestbuy-config` ConfigMap and the `bestbuy-secrets` Secret.
+- **order-service:** added an Event Hubs plugin (`plugins/eventhub.js`) that publishes each accepted order for analytics. A failure there is logged and never blocks the order.
+- **product-service:** replaced the pet catalog with 10 Best Buy electronics products and new product images.
+- **store-front:** Best Buy branding, prices in dollars, a homepage banner, category labels, a product quick-view modal (keyboard accessible, closes with Esc), a fix that keeps the top navigation above product images, and yellow Add to Cart buttons (deployed live through CI/CD in the pitch).
+- **store-admin:** rebranded as the Best Buy Employee Portal with the new product images.
+- **virtual-customer:** orders the 10 new products at their real prices.
+- **virtual-customer and virtual-worker:** added the CI/CD workflow.
+- **Analytics:** Event Hubs, a Stream Analytics query and Blob output, verified against Cosmos DB.
+- **New service, analytics-dashboard:** Node.js/Express + Chart.js, with its own repository, Dockerfile, CI/CD pipeline and manifest.
+- **Autoscaling:** `hpa-order-service.yaml` (1–3 pods at 50% CPU), `load-generator.yaml`, a realistic CPU request for order-service, and removed the fixed replica count so the HPA controls it.
+- **Cost estimate** with the Azure Pricing Calculator.
 
 ## Generative AI Disclosure
 
+I used **Claude** (claude.ai) as an assistant throughout this project. I used it to:
+- plan the work and the architecture;
+- write and debug code: the Event Hubs plugin, the analytics dashboard, the store-front banner and quick-view modal, the Kubernetes manifests and the Stream Analytics query;
